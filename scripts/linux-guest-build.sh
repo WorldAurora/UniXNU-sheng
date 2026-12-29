@@ -44,6 +44,26 @@ fi
 
 eval "$(/opt/homebrew/bin/brew shellenv)"
 export PATH="/opt/homebrew/opt/python@3.13/libexec/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_INSTALL_CLEANUP=1
+export HOMEBREW_NO_ANALYTICS=1
+export HOMEBREW_NO_ENV_HINTS=1
+
+# iDroid 的 macOS guest 在 Homebrew 7 的 inherited_sandbox? 检查中会误判为
+# 已有 sandbox 且可写 /opt/homebrew/bin/brew，导致 bottle 解包直接报错。
+# 这里禁用 Homebrew 自身的 sandbox，避免它在 iDroid 内嵌套 sandbox。
+for sandbox_file in \
+  /opt/homebrew/Library/Homebrew/sandbox.rb \
+  /opt/homebrew/Library/Homebrew/sandbox/executables.rb; do
+  if [ -f "${sandbox_file}" ] && ! grep -q "iDroid-disable-homebrew-sandbox" "${sandbox_file}"; then
+    awk '
+      /def self\.inherited_sandbox\?/ { print; print "    return false # iDroid-disable-homebrew-sandbox"; next }
+      /def self\.use_for\?/ { print; print "    return false # iDroid-disable-homebrew-sandbox"; next }
+      { print }
+    ' "${sandbox_file}" > "${sandbox_file}.tmp"
+    mv "${sandbox_file}.tmp" "${sandbox_file}"
+  fi
+done
 
 echo "[linux-guest-lab] installing build dependencies..."
 echo "[linux-guest-lab] Homebrew: $(brew --version | head -n 1)"
