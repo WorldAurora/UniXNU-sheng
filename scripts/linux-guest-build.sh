@@ -75,6 +75,7 @@ LLVM_PREFIX="$(brew --prefix llvm)"
 LLD_PREFIX="$(brew --prefix lld)"
 BISON_PREFIX="$(brew --prefix bison)"
 PYTHON_PREFIX="$(brew --prefix python@3.13)"
+RUSTUP_PREFIX="$(brew --prefix rustup)"
 
 TOOLCHAIN_DIR="/work/workspace/uefi-toolchain"
 mkdir -p "$TOOLCHAIN_DIR"
@@ -86,7 +87,7 @@ ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
 export CLANG_BIN="$TOOLCHAIN_DIR/"
 export NATIVE_METAL_DIR="/work/workspace/NativeMetal"
 export UNIXNU_NATIVEMETAL_DIR="/work/workspace/NativeMetal"
-export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:$PYTHON_PREFIX/libexec/bin:/opt/homebrew/bin:$PATH"
+export PATH="$HOME/.cargo/bin:$RUSTUP_PREFIX/bin:$BISON_PREFIX/bin:$PYTHON_PREFIX/libexec/bin:/opt/homebrew/bin:$PATH"
 
 python3 --version
 python3 - <<'PY'
@@ -108,6 +109,13 @@ PY
 fi
 rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
 rustup default "$RUST_CHANNEL"
+
+# Homebrew 的 rustup 是 keg-only，且默认不会生成 ~/.cargo/bin 下的 rustc/cargo 代理。
+# 直接使用 rustup 安装好的 toolchain bin 目录，保证 rustc/cargo 在 PATH 中。
+RUST_BIN_DIR="$(dirname "$(rustup which rustc)")"
+export PATH="$RUST_BIN_DIR:$PATH"
+echo "[linux-guest-lab] rustc: $(rustc --version)"
+echo "[linux-guest-lab] cargo: $(cargo --version)"
 
 # In the root guest, make sudo transparent if setuid sudo is unavailable.
 if ! sudo -n true >/dev/null 2>&1; then
