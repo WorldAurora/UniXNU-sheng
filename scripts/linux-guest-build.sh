@@ -290,10 +290,19 @@ PY
 MESA_VENV="/work/workspace/$WORK_DIR/tree/.cache/mesa-venv"
 if [ ! -x "$MESA_VENV/bin/python" ]; then
   python3 -m venv --without-pip "$MESA_VENV"
+fi
+if ! "$MESA_VENV/bin/python" -c 'import mesonbuild, mako, markupsafe, packaging, yaml, ply' >/dev/null 2>&1; then
   export PIP_BREAK_SYSTEM_PACKAGES=1
-  python3 -m pip --python "$MESA_VENV/bin/python" install --break-system-packages --upgrade pip
-  python3 -m pip --python "$MESA_VENV/bin/python" install --break-system-packages \
+  MESA_SITE="$("$MESA_VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+  python3 -m pip install --break-system-packages --target "$MESA_SITE" \
     -r "/work/workspace/$WORK_DIR/tree/scripts/requirements-adreno-compiler.txt"
+fi
+if [ ! -x "$MESA_VENV/bin/meson" ]; then
+  cat > "$MESA_VENV/bin/meson" <<EOF
+#!/bin/sh
+exec "$MESA_VENV/bin/python" -m mesonbuild.mesonmain "\$@"
+EOF
+  chmod +x "$MESA_VENV/bin/meson"
 fi
 if [ "$ROOT_STORAGE" = true ]; then
   python3 ../device/scripts/prepare-macos-install.py
