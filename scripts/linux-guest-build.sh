@@ -149,6 +149,127 @@ if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then
 fi
 
 echo "[linux-guest-lab] Python: $(python3 --version 2>&1)"
+
+# iDroid 的 hdiutil attach 已经会把 DMG 解包挂载到 /Volumes/<name>，
+# 但 diskutil mount 尚未实现，脚本会报 "Failed to find disk /dev/diskXsY"。
+# 这里提供一个 diskutil shim：mount 时把请求的临时挂载点做成指向
+# /Volumes/<name> 的符号链接，unmount 时移除链接。
+mkdir -p /usr/local/bin
+cat > /usr/local/bin/diskutil <<'EOF'
+#!/usr/bin/env python3
+import os
+import pathlib
+import plistlib
+import subprocess
+import sys
+
+
+def hdiutil_info():
+    out = subprocess.check_output(['/usr/bin/hdiutil', 'info', '-plist'])
+    return plistlib.loads(out)
+
+
+def find_entity(target):
+    for image in hdiutil_info().get('images', []):
+        for entity in image.get('system-entities', []):
+            if entity.get('dev-entry') == target or entity.get('mount-point') == target:
+                return image, entity
+    return None, None
+
+
+def do_mount(args):
+    point = None
+    device = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ('-mountPoint', '-mountpoint'):
+            point = args[i + 1] if i + 1 < len(args) else None
+            i += 2
+        elif arg.startswith('-'):
+            i += 1
+        else:
+            device = arg
+            i += 1
+    if not point or not device:
+        print('diskutil shim: mount requires -mountPoint and device', file=sys.stderr)
+        return 1
+    _, entity = find_entity(device)
+    if not entity or not entity.get('mount-point'):
+        print(f'Failed to find disk {device}', file=sys.stderr)
+        return 1
+    target = pathlib.Path(entity['mount-point'])
+    link = pathlib.Path(point)
+    if link.is_symlink() or link.is_file():
+        link.unlink()
+    elif link.exists():
+        try:
+            link.rmdir()
+        except OSError:
+            pass
+    if not link.exists():
+        os.symlink(str(target), str(link))
+    return 0
+
+
+def do_unmount(args):
+    for arg in args:
+        if arg.startswith('-'):
+            continue
+        link = pathlib.Path(arg)
+        if link.is_symlink():
+            link.unlink()
+        return 0
+    return 0
+
+
+def do_info(args):
+    target = None
+    for arg in args:
+        if not arg.startswith('-') and arg not in ('readOnly', 'readonly'):
+            target = arg
+    if not target:
+        return 1
+    image, entity = find_entity(target)
+    if not entity:
+        return 1
+    device = entity.get('dev-entry', target)
+    whole = device
+    if whole.startswith('/dev/disk'):
+        whole = '/dev/' + whole.rsplit('s', 1)[0] if 's' in whole else whole
+    data = {
+        'DeviceIdentifier': pathlib.Path(device).name,
+        'DeviceNode': device,
+        'ParentWholeDisk': pathlib.Path(whole).name,
+        'WholeDisk': device == whole,
+        'MountPoint': entity.get('mount-point', ''),
+        'BusProtocol': 'Disk Image',
+        'Writable': False,
+        'Content': entity.get('content-hint', ''),
+    }
+    sys.stdout.write(plistlib.dumps(data).decode())
+    return 0
+
+
+def main():
+    if len(sys.argv) < 2:
+        return 1
+    verb = sys.argv[1]
+    args = sys.argv[2:]
+    if verb == 'mount':
+        return do_mount(args)
+    if verb in ('unmount', 'eject'):
+        return do_unmount(args)
+    if verb == 'info':
+        return do_info(args)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+EOF
+chmod +x /usr/local/bin/diskutil
+
 echo "[linux-guest-lab] preparing UniXNU configuration and installation inputs..."
 cd /work/workspace/UniXNU
 ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
