@@ -290,8 +290,9 @@ PY
 MESA_VENV="/work/workspace/$WORK_DIR/tree/.cache/mesa-venv"
 if [ ! -x "$MESA_VENV/bin/python" ]; then
   python3 -m venv --without-pip "$MESA_VENV"
-  python3 -m pip --python "$MESA_VENV/bin/python" install --upgrade pip
-  python3 -m pip --python "$MESA_VENV/bin/python" install \
+  export PIP_BREAK_SYSTEM_PACKAGES=1
+  python3 -m pip --python "$MESA_VENV/bin/python" install --break-system-packages --upgrade pip
+  python3 -m pip --python "$MESA_VENV/bin/python" install --break-system-packages \
     -r "/work/workspace/$WORK_DIR/tree/scripts/requirements-adreno-compiler.txt"
 fi
 if [ "$ROOT_STORAGE" = true ]; then
