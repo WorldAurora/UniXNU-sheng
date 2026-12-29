@@ -284,26 +284,29 @@ p = Path('/work/workspace/UniXNU/scripts/unixnu/userdata.py')
 s = p.read_text()
 s = s.replace('platform.system()', "'Linux'")
 p.write_text(s)
+
+p = Path('/work/workspace/UniXNU/scripts/build-native-metal-plugin.py')
+s = p.read_text()
+old_venv = "        run([sys.executable, '-m', 'venv', venv])"
+new_venv = "        run([sys.executable, '-m', 'venv', '--without-pip', venv])"
+old_pip = "        run([venv_py, '-m', 'pip', 'install', '-r', ROOT / 'scripts/requirements-adreno-compiler.txt'])"
+new_pip = """        site = subprocess.check_output(
+            [str(venv_py), '-c', 'import sysconfig; print(sysconfig.get_path(\"purelib\"))'],
+            text=True,
+        ).strip()
+        env = os.environ.copy()
+        env['PIP_BREAK_SYSTEM_PACKAGES'] = '1'
+        run([sys.executable, '-m', 'pip', 'install', '--break-system-packages', '--target', site,
+             '-r', ROOT / 'scripts/requirements-adreno-compiler.txt'], env=env)
+        meson = venv / 'bin/meson'
+        if not meson.exists():
+            meson.write_text('#!/bin/sh\\nexec ' + str(venv_py) + ' -m mesonbuild.mesonmain \"$@\"\\n')
+            meson.chmod(0o755)"""
+if old_venv not in s or old_pip not in s:
+    raise SystemExit('unexpected build-native-metal-plugin.py venv block')
+s = s.replace(old_venv, new_venv).replace(old_pip, new_pip)
+p.write_text(s)
 PY
-# iDroid 下 Python venv 的 ensurepip 会失败；改用 --without-pip 创建，
-# 再用 Homebrew Python 的 pip 直接向该 venv 安装 Mesa 编译依赖。
-MESA_VENV="/work/workspace/$WORK_DIR/tree/.cache/mesa-venv"
-if [ ! -x "$MESA_VENV/bin/python" ]; then
-  python3 -m venv --without-pip "$MESA_VENV"
-fi
-if ! "$MESA_VENV/bin/python" -c 'import mesonbuild, mako, markupsafe, packaging, yaml, ply' >/dev/null 2>&1; then
-  export PIP_BREAK_SYSTEM_PACKAGES=1
-  MESA_SITE="$("$MESA_VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-  python3 -m pip install --break-system-packages --target "$MESA_SITE" \
-    -r "/work/workspace/$WORK_DIR/tree/scripts/requirements-adreno-compiler.txt"
-fi
-if [ ! -x "$MESA_VENV/bin/meson" ]; then
-  cat > "$MESA_VENV/bin/meson" <<EOF
-#!/bin/sh
-exec "$MESA_VENV/bin/python" -m mesonbuild.mesonmain "\$@"
-EOF
-  chmod +x "$MESA_VENV/bin/meson"
-fi
 if [ "$ROOT_STORAGE" = true ]; then
   python3 ../device/scripts/prepare-macos-install.py
 else
