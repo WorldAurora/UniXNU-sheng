@@ -119,11 +119,11 @@ echo "[linux-guest-lab] cargo: $(cargo --version)"
 
 # In the root guest, make sudo transparent if setuid sudo is unavailable.
 if ! sudo -n true >/dev/null 2>&1; then
-  cat > /usr/local/bin/sudo <<'EOF'
+  cat > /opt/homebrew/bin/sudo <<'EOF'
 #!/bin/sh
 exec "$@"
 EOF
-  chmod +x /usr/local/bin/sudo
+  chmod +x /opt/homebrew/bin/sudo
 fi
 
 ok=1
@@ -154,8 +154,9 @@ echo "[linux-guest-lab] Python: $(python3 --version 2>&1)"
 # 但 diskutil mount 尚未实现，脚本会报 "Failed to find disk /dev/diskXsY"。
 # 这里提供一个 diskutil shim：mount 时把请求的临时挂载点做成指向
 # /Volumes/<name> 的符号链接，unmount 时移除链接。
-mkdir -p /usr/local/bin
-cat > /usr/local/bin/diskutil <<'EOF'
+# 注意：iDroid 的 /usr 是只读的，必须放在可写的 /opt/homebrew/bin。
+SHIM_DIR="$(brew --prefix)/bin"
+cat > "$SHIM_DIR/diskutil" <<'EOF'
 #!/usr/bin/env python3
 import os
 import pathlib
@@ -268,7 +269,7 @@ def main():
 if __name__ == '__main__':
     raise SystemExit(main())
 EOF
-chmod +x /usr/local/bin/diskutil
+chmod +x "$SHIM_DIR/diskutil"
 
 echo "[linux-guest-lab] preparing UniXNU configuration and installation inputs..."
 cd /work/workspace/UniXNU
@@ -293,8 +294,16 @@ scripts/package.sh \
 if [ "$ROOT_STORAGE" = true ]; then
   echo "[linux-guest-lab] building userdata root storage..."
   cd /work/workspace/UniXNU
+  # iDroid 的 hdiutil 没有 /dev/rdisk 原始块设备；userdata.py 在 Darwin
+  # 上会走 hdiutil attach + /dev/rdiskN，在 Linux 上则走纯 Python udif.py。
+  # 仅对这个子进程伪装 platform.system()，让 userdata 构建使用 udif.py。
+  mkdir -p /work/workspace/.py-linux
+  cat > /work/workspace/.py-linux/sitecustomize.py <<'EOF'
+import platform
+platform.system = lambda: "Linux"
+EOF
   python3 - <<'PY'
-import subprocess, sys
+import os, subprocess, sys
 sys.path.insert(0, 'scripts')
 from unixnu.cli import parser
 from unixnu.config import Context
@@ -304,7 +313,9 @@ objects = []
 for window in ctx.board['userdata']['windows']:
     name = window['name']
     objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
-subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
+env = os.environ.copy()
+env['PYTHONPATH'] = '/work/workspace/.py-linux' + (':' + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True, env=env)
 PY
 fi
 

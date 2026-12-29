@@ -34,6 +34,10 @@ on:
         description: Build the userdata root image
         type: boolean
         default: true
+      data_seed_url:
+        description: Prebuilt data.dbr seed URL used when runtime/data.dbr is not cached
+        type: string
+        default: "https://github.com/WorldAurora/UniXNU-sheng/releases/download/data-seed-macos-27-16k/data.dbr"
 
 permissions:
   contents: read
@@ -180,6 +184,23 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
             ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+
+      - name: ensure prebuilt Data seed exists
+        run: |
+          set -euo pipefail
+          SEED="${{ steps.refs.outputs.work_dir }}/runtime/data.dbr"
+          if [ -f "$SEED" ]; then
+            echo "using restored Data seed: $SEED"
+            ls -lh "$SEED"
+            exit 0
+          fi
+          if [ -z "${{ inputs.data_seed_url }}" ]; then
+            echo "missing Data seed and data_seed_url is empty" >&2
+            exit 1
+          fi
+          mkdir -p "$(dirname "$SEED")"
+          curl -fL --retry 3 "${{ inputs.data_seed_url }}" -o "$SEED"
+          ls -lh "$SEED"
 
       - name: write guest build environment
         env:
