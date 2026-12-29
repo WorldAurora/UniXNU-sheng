@@ -275,17 +275,20 @@ echo "[linux-guest-lab] preparing UniXNU configuration and installation inputs..
 cd /work/workspace/UniXNU
 ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
 ./unixnu fetch --os macos-27
-# iDroid 不支持 hdiutil imageinfo，也没有 /dev/rdisk 原始块设备。
-# 让 prepare/userdata 等脚本走非 Darwin 的纯 Python udif.py 路径。
-mkdir -p /work/workspace/.py-linux
-cat > /work/workspace/.py-linux/sitecustomize.py <<'EOF'
-import platform
-platform.system = lambda: "Linux"
-EOF
+# iDroid 不支持 hdiutil imageinfo，也没有 /dev/rdisk 原始块设备；
+# 但 ipsw.py 在 Darwin 下需要 /usr/bin/aea 解密 AEA，因此只把
+# userdata.py 的平台判断改成 Linux，让它走纯 Python udif.py。
+python3 - <<'PY'
+from pathlib import Path
+p = Path('/work/workspace/UniXNU/scripts/unixnu/userdata.py')
+s = p.read_text()
+s = s.replace('platform.system()', "'Linux'")
+p.write_text(s)
+PY
 if [ "$ROOT_STORAGE" = true ]; then
-  PYTHONPATH="/work/workspace/.py-linux${PYTHONPATH:+:$PYTHONPATH}" python3 ../device/scripts/prepare-macos-install.py
+  python3 ../device/scripts/prepare-macos-install.py
 else
-  PYTHONPATH="/work/workspace/.py-linux${PYTHONPATH:+:$PYTHONPATH}" python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+  python3 ../device/scripts/prepare-macos-install.py --reuse-policies
 fi
 
 echo "[linux-guest-lab] building boot/payload/kernel images..."
@@ -301,9 +304,9 @@ scripts/package.sh \
 if [ "$ROOT_STORAGE" = true ]; then
   echo "[linux-guest-lab] building userdata root storage..."
   cd /work/workspace/UniXNU
-  # 使用上面创建的 .py-linux/sitecustomize.py，让 userdata 构建走 udif.py。
+  # userdata.py 已改为 Linux 分支，使用纯 Python udif.py。
   python3 - <<'PY'
-import os, subprocess, sys
+import subprocess, sys
 sys.path.insert(0, 'scripts')
 from unixnu.cli import parser
 from unixnu.config import Context
@@ -313,9 +316,7 @@ objects = []
 for window in ctx.board['userdata']['windows']:
     name = window['name']
     objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
-env = os.environ.copy()
-env['PYTHONPATH'] = '/work/workspace/.py-linux' + (':' + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
-subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True, env=env)
+subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
 PY
 fi
 
