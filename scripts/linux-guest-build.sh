@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Full sheng macOS-lab build inside the iDroid macOS guest.
+#
+# Executed by .github/workflows/linux-macos-lab.yml after the Linux host has
+# checked out device/UniXNU/NativeMetal/uefi-sheng into /work/workspace and
+# restored the same build caches used by macos-lab.yml.
+set -euo pipefail
+
+: "${OS_PROFILE:?OS_PROFILE is required}"
+: "${PAGE_SIZE:?PAGE_SIZE is required}"
+: "${RAM_TARGET:?RAM_TARGET is required}"
+: "${ROOT_STORAGE:?ROOT_STORAGE is required}"
+: "${WORK_DIR:?WORK_DIR is required}"
+: "${DEFCONFIG:?DEFCONFIG is required}"
+
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export HOME=/var/root
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_INSTALL_CLEANUP=1
+export HOMEBREW_NO_ANALYTICS=1
+export HOMEBREW_NO_ENV_HINTS=1
+export UNIXNU_IPSW_JOBS="${UNIXNU_IPSW_JOBS:-16}"
+export UNIXNU_ROOT=/work/workspace/UniXNU
+
+# iDroid runs guest commands as root. Homebrew permits root only in
+# CI/container environments; mark the guest rootfs as such.
+touch /.dockerenv
+
+export PATH="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+if [ ! -x /opt/homebrew/bin/brew ]; then
+  echo "[linux-guest-lab] installing Homebrew inside the macOS guest..."
+  if ! NONINTERACTIVE=1 CI=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
+    echo "[linux-guest-lab] Homebrew installer failed; trying a direct clone fallback..." >&2
+    mkdir -p /opt/homebrew
+    git clone --depth 1 https://github.com/Homebrew/brew /opt/homebrew
+  fi
+fi
+
+eval "$(/opt/homebrew/bin/brew shellenv)"
+export PATH="/opt/homebrew/opt/python@3.13/libexec/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
+
+echo "[linux-guest-lab] installing build dependencies..."
+brew install \
+  dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd \
+  openssl@3 glslang blacktop/tap/ipsw python@3.13
+
+LLVM_PREFIX="$(brew --prefix llvm)"
+LLD_PREFIX="$(brew --prefix lld)"
+BISON_PREFIX="$(brew --prefix bison)"
+PYTHON_PREFIX="$(brew --prefix python@3.13)"
+
+TOOLCHAIN_DIR="/work/workspace/uefi-toolchain"
+mkdir -p "$TOOLCHAIN_DIR"
+for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+  ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+done
+ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+
+export CLANG_BIN="$TOOLCHAIN_DIR/"
+export NATIVE_METAL_DIR="/work/workspace/NativeMetal"
+export UNIXNU_NATIVEMETAL_DIR="/work/workspace/NativeMetal"
+export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:$PYTHON_PREFIX/libexec/bin:/opt/homebrew/bin:$PATH"
+
+python3 --version
+python3 - <<'PY'
+import sys
+if sys.version_info < (3, 11):
+    raise SystemExit(f'unixnu needs Python 3.11+, got {sys.version}')
+PY
+
+RUST_CHANNEL="stable"
+if [ -f "/work/workspace/NativeMetal/rust-toolchain.toml" ]; then
+  PARSED="$(python3 - <<'PY'
+import tomllib
+from pathlib import Path
+tc = tomllib.loads(Path('/work/workspace/NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+print(tc.get('channel', 'stable'))
+PY
+)"
+  [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+fi
+rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+rustup default "$RUST_CHANNEL"
+
+# In the root guest, make sudo transparent if setuid sudo is unavailable.
+if ! sudo -n true >/dev/null 2>&1; then
+  cat > /usr/local/bin/sudo <<'EOF'
+#!/bin/sh
+exec "$@"
+EOF
+  chmod +x /usr/local/bin/sudo
+fi
+
+ok=1
+for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+         mformat mcopy ipsw unifdef zstd python3 rustc cargo; do
+  if ! command -v "$t" >/dev/null 2>&1; then
+    echo "missing tool: $t" >&2
+    ok=0
+  fi
+done
+for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+  if [ ! -x "$TOOLCHAIN_DIR/$t" ]; then
+    echo "missing LLVM tool: $t" >&2
+    ok=0
+  fi
+done
+[ "$ok" = 1 ]
+
+export UNIXNU_UNIQUE_CHIP_ID="${UNIXNU_UNIQUE_CHIP_ID:-00000001}"
+if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then
+  export UNIXNU_LAB_PASSWORD="password"
+  echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
+fi
+
+echo "[linux-guest-lab] preparing UniXNU configuration and installation inputs..."
+cd /work/workspace/UniXNU
+./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
+./unixnu fetch --os macos-27
+if [ "$ROOT_STORAGE" = true ]; then
+  python3 ../device/scripts/prepare-macos-install.py
+else
+  python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+fi
+
+echo "[linux-guest-lab] building boot/payload/kernel images..."
+cd /work/workspace/device
+scripts/package.sh \
+  --os macos-27 \
+  --page-size "$PAGE_SIZE" \
+  --ram "$RAM_TARGET" \
+  --gpu-backend native \
+  --unixnu ../UniXNU \
+  --uefi ../uefi-sheng
+
+if [ "$ROOT_STORAGE" = true ]; then
+  echo "[linux-guest-lab] building userdata root storage..."
+  cd /work/workspace/UniXNU
+  python3 - <<'PY'
+import subprocess, sys
+sys.path.insert(0, 'scripts')
+from unixnu.cli import parser
+from unixnu.config import Context
+
+ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
+objects = []
+for window in ctx.board['userdata']['windows']:
+    name = window['name']
+    objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
+subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
+PY
+fi
+
+echo "[linux-guest-lab] staging artifacts..."
+ARTIFACTS=/work/workspace/artifacts
+mkdir -p "$ARTIFACTS"
+WORK_ABS="/work/workspace/$WORK_DIR"
+cp "$WORK_ABS"/boot/boot*.img \
+   "$WORK_ABS"/payload/payload.img \
+   "$WORK_ABS"/kernel/kernel.macho \
+   "$WORK_ABS"/package.manifest.json \
+   "$ARTIFACTS/"
+if [ -f "$WORK_ABS/runtime/data.dbr" ]; then
+  cp "$WORK_ABS/runtime/data.dbr" "$ARTIFACTS/"
+fi
+if [ "$ROOT_STORAGE" = true ] && [ -f "$WORK_ABS/userdata/userdata-root.img" ]; then
+  cp "$WORK_ABS/userdata/userdata-root.json" "$ARTIFACTS/"
+  zstd -T0 -3 --sparse "$WORK_ABS/userdata/userdata-root.img" -o "$ARTIFACTS/userdata-root.img.zst"
+fi
+echo "[linux-guest-lab] build finished"
