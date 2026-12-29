@@ -1,0 +1,321 @@
+name: sheng macOS lab (Linux iDroid)
+
+# Full sheng macOS-lab build on an ARM64 Linux runner.
+#
+# This mirrors .github/workflows/macos-lab.yml (including root_storage and the
+# userdata-root.img.zst output), but runs the macOS build commands inside the
+# iDroid macOS guest from owngoal-dev/xcodebuild-linux-action-arm64.
+#
+# The Linux workspace is bind-mounted at /work/workspace in the guest, so all
+# outputs and caches use the same UniXNU/out/... paths as the macOS workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: UniXNU core ref (empty uses pinned configs/companion-pins.toml on tags/main, or matching branch on feature branches)
+        type: string
+        default: ""
+      nativemetal_ref:
+        description: NativeMetal ref (empty uses pinned configs/companion-pins.toml on tags/main, or matching branch on feature branches)
+        type: string
+        default: ""
+      page_size:
+        description: CPU page size (16k default 16K/4K hybrid; 4k optional)
+        type: choice
+        options: ["16k", "4k"]
+        default: "16k"
+      ram:
+        description: UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)
+        type: choice
+        options: ["all", "8gb", "12gb", "16gb"]
+        default: "all"
+      root_storage:
+        description: Build the userdata root image
+        type: boolean
+        default: true
+      data_seed_url:
+        description: Prebuilt data.dbr seed URL used when runtime/data.dbr is not cached
+        type: string
+        default: "https://github.com/WorldAurora/UniXNU-sheng/releases/download/data-seed-macos-27-16k/data.dbr"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-macos-lab-${{ github.ref }}-${{ inputs.page_size }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    env:
+      UNIXNU_IPSW_JOBS: 16
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      GITHUB_TOKEN: ${{ github.token }}
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+    steps:
+      - name: Check out device sources
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: Resolve refs and build target
+        id: refs
+        env:
+          INPUT_CORE_REF: ${{ inputs.core_ref }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.nativemetal_ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PAGE_SIZE: ${{ inputs.page_size }}
+        run: |
+          eval "$(python3 - device/configs/companion-pins.toml <<'PY'
+          import re, shlex, sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text(encoding='utf-8')
+          pins = {}
+          try:
+              import tomllib
+              data = tomllib.loads(text)
+              for key in ('unixnu', 'nativemetal', 'uefi'):
+                  pins[key] = data['companion'][key]['commit']
+          except ModuleNotFoundError:
+              sec = None
+              for raw in text.splitlines():
+                  line = raw.split('#', 1)[0].strip()
+                  if not line:
+                      continue
+                  m = re.match(r'^\[companion\.([a-z0-9_]+)\]$', line)
+                  if m:
+                      sec = m.group(1)
+                      continue
+                  m = re.match(r'^commit\s*=\s*"([0-9a-fA-F]{40})"$', line)
+                  if sec and m:
+                      pins[sec] = m.group(1)
+          for key in ('unixnu', 'nativemetal', 'uefi'):
+              sha = pins.get(key, '')
+              if not re.fullmatch(r'[0-9a-f]{40}', sha):
+                  raise SystemExit(f'Invalid or missing 40-hex commit for companion.{key}: {sha!r}')
+              print(f'PIN_{key.upper()}={shlex.quote(sha)}')
+          PY
+          )"
+          resolve_ref() {
+            local repo="$1"
+            local override="$2"
+            local pinned="$3"
+            if [ -n "$override" ]; then
+              echo "$override"
+              return
+            fi
+            if [ "$REF_TYPE" = "branch" ] && [ -n "$REF_NAME" ] && [ "$REF_NAME" != "main" ] && \
+               git ls-remote --exit-code --heads "https://github.com/$repo.git" "$REF_NAME" >/dev/null 2>&1; then
+              echo "$REF_NAME"
+            else
+              echo "$pinned"
+            fi
+          }
+          CORE_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_CORE_REF" "$PIN_UNIXNU")
+          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "$INPUT_NATIVEMETAL_REF" "$PIN_NATIVEMETAL")
+          UEFI_REF="$PIN_UEFI"
+          echo "Resolved companion refs (ref=${REF_TYPE}:${REF_NAME}):"
+          echo "  UniXNU:      $CORE_REF"
+          echo "  NativeMetal: $NATIVEMETAL_REF"
+          echo "  uefi-sheng:  $UEFI_REF"
+          CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
+          DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
+          {
+            echo "core_ref=$CORE_REF"
+            echo "nativemetal_ref=$NATIVEMETAL_REF"
+            echo "uefi_ref=$UEFI_REF"
+            echo "cfg_dir=$CFG_DIR"
+            echo "defconfig=$DEFCONFIG"
+            echo "work_dir=UniXNU/out/sheng/macos-27.3-26C5035r/$CFG_DIR"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out core sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.core_ref }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out NativeMetal sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          path: NativeMetal
+
+      - name: Check out firmware sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: ${{ steps.refs.outputs.uefi_ref }}
+          path: uefi-sheng
+          submodules: false
+
+      - name: Restore build inputs
+        id: build-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
+          path: |
+            UniXNU/out/feeds
+            NativeMetal/target
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware
+
+      - name: Restore kernel compile records
+        id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: sheng-macos27-kernel-v2-${{ inputs.page_size }}-linux-idroid-xcode-27.3-${{ github.run_id }}
+          restore-keys: sheng-macos27-kernel-v2-${{ inputs.page_size }}-linux-idroid-xcode-27.3-
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+
+      - name: ensure prebuilt Data seed exists
+        run: |
+          set -euo pipefail
+          SEED="${{ steps.refs.outputs.work_dir }}/runtime/data.dbr"
+          if [ -f "$SEED" ]; then
+            echo "using restored Data seed: $SEED"
+            ls -lh "$SEED"
+            exit 0
+          fi
+          if [ -z "${{ inputs.data_seed_url }}" ]; then
+            echo "missing Data seed and data_seed_url is empty" >&2
+            exit 1
+          fi
+          mkdir -p "$(dirname "$SEED")"
+          curl -fL --retry 3 "${{ inputs.data_seed_url }}" -o "$SEED"
+          ls -lh "$SEED"
+
+      - name: write guest build environment
+        env:
+          OS_PROFILE: macos-27
+          PAGE_SIZE: ${{ inputs.page_size }}
+          RAM_TARGET: ${{ inputs.ram }}
+          ROOT_STORAGE: ${{ inputs.root_storage }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          DEFCONFIG: ${{ steps.refs.outputs.defconfig }}
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os, shlex
+          from pathlib import Path
+          keys = (
+              'OS_PROFILE', 'PAGE_SIZE', 'RAM_TARGET', 'ROOT_STORAGE',
+              'WORK_DIR', 'DEFCONFIG', 'UNIXNU_UNIQUE_CHIP_ID', 'UNIXNU_LAB_PASSWORD',
+          )
+          values = {k: os.environ.get(k, '') for k in keys}
+          if not values['UNIXNU_LAB_PASSWORD']:
+              values['UNIXNU_LAB_PASSWORD'] = 'password'
+              print('::warning::UNIXNU_LAB_PASSWORD is not set; using public default password \'password\' for user \'unixnu\'. Change it after first login!')
+          out = Path('.ci-build-env.sh')
+          with out.open('w', encoding='utf-8') as handle:
+              for key in keys:
+                  handle.write(f'export {key}={shlex.quote(values[key])}\n')
+          out.chmod(0o600)
+          PY
+
+      - name: setup iDroid macOS guest
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
+
+      - name: install fwprep beside ikernel
+        run: |
+          set -euo pipefail
+          IKERNEL="${{ steps.xcode.outputs.ikernel }}"
+          ROOT="${{ steps.xcode.outputs.root }}"
+          WORK="$(dirname "$ROOT")"
+          if [ ! -x "$WORK/fwprep" ]; then
+            echo "fwprep not found at $WORK/fwprep" >&2
+            ls -la "$WORK" >&2 || true
+            exit 1
+          fi
+          cp -f "$WORK/fwprep" "$(dirname "$IKERNEL")/fwprep"
+          chmod +x "$(dirname "$IKERNEL")/fwprep"
+          ls -l "$(dirname "$IKERNEL")/fwprep"
+
+      - name: build full macOS lab in iDroid guest
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          "${{ steps.xcode.outputs.runner }}" \
+            --root "${{ steps.xcode.outputs.root }}" \
+            --ikernel "${{ steps.xcode.outputs.ikernel }}" \
+            --timeout 18000 \
+            -- /bin/bash -c '. /work/workspace/.ci-build-env.sh && exec bash /work/workspace/device/scripts/linux-guest-build.sh' \
+            2>&1 | tee artifacts/build.log
+
+      - name: cleanup iDroid workspace and secrets file
+        if: always() && steps.xcode.outputs.cleanup != ''
+        env:
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: |
+          rm -f .ci-build-env.sh
+          bash "$CLEANUP"
+
+      - name: remove secrets file when iDroid did not initialize
+        if: always() && steps.xcode.outputs.cleanup == ''
+        run: rm -f .ci-build-env.sh
+
+      - name: upload images
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-macos-27-${{ inputs.page_size }}
+          path: artifacts/
+          compression-level: 0
+          retention-days: 1
+
+      - name: upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-linux-${{ inputs.page_size }}
+          retention-days: 1
+          path: |
+            artifacts/build.log
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/tree/build/native-metal/*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.command.json
+
+      - name: Save build inputs
+        if: always() && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          path: |
+            UniXNU/out/feeds
+            NativeMetal/target
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware
+
+      - name: Save kernel compile records
+        if: always() && steps.build.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: sheng-macos27-kernel-v2-${{ inputs.page_size }}-linux-idroid-xcode-27.3-${{ github.run_id }}
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
