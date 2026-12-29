@@ -33,6 +33,15 @@ touch /.dockerenv 2>/dev/null || echo "[linux-guest-lab] warning: cannot write /
 
 export PATH="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+if command -v xcrun >/dev/null 2>&1; then
+  MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+  if [ -n "$MACOS_SDK" ] && [ -d "$MACOS_SDK/usr/include" ]; then
+    export SDKROOT="$MACOS_SDK"
+    export CPATH="$MACOS_SDK/usr/include${CPATH:+:$CPATH}"
+    echo "[linux-guest-lab] macOS SDKROOT: $SDKROOT"
+  fi
+fi
+
 if [ ! -x /opt/homebrew/bin/brew ]; then
   echo "[linux-guest-lab] installing Homebrew inside the macOS guest..."
   if ! NONINTERACTIVE=1 CI=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
