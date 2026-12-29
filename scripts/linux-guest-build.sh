@@ -328,6 +328,20 @@ new_make = """        basetools_env = dict(os.environ)
 if old_make not in s:
     raise SystemExit('unexpected firmware.py BaseTools make block')
 p.write_text(s.replace(old_make, new_make))
+
+p = Path('/work/workspace/UniXNU/package/build.sh')
+s = p.read_text()
+old_pkg_make = '  make -C "$EDK2/BaseTools/Source/C" -j1 >/dev/null'
+new_pkg_make = """  # macOS 宿主缺少系统头文件（assert.h 等），仅给 BaseTools 主机工具注入 SDK 环境；
+  # 不要影响后面的 EDK2 AArch64 UEFI 交叉编译。
+  if [ -n "${UNIXNU_MACOS_SDKROOT:-}" ]; then
+    SDKROOT="$UNIXNU_MACOS_SDKROOT" CPATH="$UNIXNU_MACOS_SDKROOT/usr/include${CPATH:+:$CPATH}" make -C "$EDK2/BaseTools/Source/C" -j1 >/dev/null
+  else
+    make -C "$EDK2/BaseTools/Source/C" -j1 >/dev/null
+  fi"""
+if old_pkg_make not in s:
+    raise SystemExit('unexpected package/build.sh BaseTools make block')
+p.write_text(s.replace(old_pkg_make, new_pkg_make))
 PY
 if [ "$ROOT_STORAGE" = true ]; then
   python3 ../device/scripts/prepare-macos-install.py
