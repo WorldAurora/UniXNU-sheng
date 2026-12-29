@@ -275,10 +275,17 @@ echo "[linux-guest-lab] preparing UniXNU configuration and installation inputs..
 cd /work/workspace/UniXNU
 ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
 ./unixnu fetch --os macos-27
+# iDroid 不支持 hdiutil imageinfo，也没有 /dev/rdisk 原始块设备。
+# 让 prepare/userdata 等脚本走非 Darwin 的纯 Python udif.py 路径。
+mkdir -p /work/workspace/.py-linux
+cat > /work/workspace/.py-linux/sitecustomize.py <<'EOF'
+import platform
+platform.system = lambda: "Linux"
+EOF
 if [ "$ROOT_STORAGE" = true ]; then
-  python3 ../device/scripts/prepare-macos-install.py
+  PYTHONPATH="/work/workspace/.py-linux${PYTHONPATH:+:$PYTHONPATH}" python3 ../device/scripts/prepare-macos-install.py
 else
-  python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+  PYTHONPATH="/work/workspace/.py-linux${PYTHONPATH:+:$PYTHONPATH}" python3 ../device/scripts/prepare-macos-install.py --reuse-policies
 fi
 
 echo "[linux-guest-lab] building boot/payload/kernel images..."
@@ -294,14 +301,7 @@ scripts/package.sh \
 if [ "$ROOT_STORAGE" = true ]; then
   echo "[linux-guest-lab] building userdata root storage..."
   cd /work/workspace/UniXNU
-  # iDroid 的 hdiutil 没有 /dev/rdisk 原始块设备；userdata.py 在 Darwin
-  # 上会走 hdiutil attach + /dev/rdiskN，在 Linux 上则走纯 Python udif.py。
-  # 仅对这个子进程伪装 platform.system()，让 userdata 构建使用 udif.py。
-  mkdir -p /work/workspace/.py-linux
-  cat > /work/workspace/.py-linux/sitecustomize.py <<'EOF'
-import platform
-platform.system = lambda: "Linux"
-EOF
+  # 使用上面创建的 .py-linux/sitecustomize.py，让 userdata 构建走 udif.py。
   python3 - <<'PY'
 import os, subprocess, sys
 sys.path.insert(0, 'scripts')
