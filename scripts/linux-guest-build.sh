@@ -285,6 +285,15 @@ s = p.read_text()
 s = s.replace('platform.system()', "'Linux'")
 p.write_text(s)
 PY
+# iDroid 下 Python venv 的 ensurepip 会失败；改用 --without-pip 创建，
+# 再用 Homebrew Python 的 pip 直接向该 venv 安装 Mesa 编译依赖。
+MESA_VENV="/work/workspace/$WORK_DIR/tree/.cache/mesa-venv"
+if [ ! -x "$MESA_VENV/bin/python" ]; then
+  python3 -m venv --without-pip "$MESA_VENV"
+  python3 -m pip install --python "$MESA_VENV/bin/python" --upgrade pip
+  python3 -m pip install --python "$MESA_VENV/bin/python" \
+    -r "/work/workspace/$WORK_DIR/tree/scripts/requirements-adreno-compiler.txt"
+fi
 if [ "$ROOT_STORAGE" = true ]; then
   python3 ../device/scripts/prepare-macos-install.py
 else
