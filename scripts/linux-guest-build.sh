@@ -36,9 +36,9 @@ export PATH="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.
 if command -v xcrun >/dev/null 2>&1; then
   MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
   if [ -n "$MACOS_SDK" ] && [ -d "$MACOS_SDK/usr/include" ]; then
-    export SDKROOT="$MACOS_SDK"
-    export CPATH="$MACOS_SDK/usr/include${CPATH:+:$CPATH}"
-    echo "[linux-guest-lab] macOS SDKROOT: $SDKROOT"
+    # 仅用于 firmware.py 构建 UEFI BaseTools 主机工具，避免全局 CPATH 污染 XNU 内核头文件。
+    export UNIXNU_MACOS_SDKROOT="$MACOS_SDK"
+    echo "[linux-guest-lab] macOS SDKROOT for UEFI BaseTools: $UNIXNU_MACOS_SDKROOT"
   fi
 fi
 
@@ -315,6 +315,19 @@ if old_venv not in s or old_pip not in s:
     raise SystemExit('unexpected build-native-metal-plugin.py venv block')
 s = s.replace(old_venv, new_venv).replace(old_pip, new_pip)
 p.write_text(s)
+
+p = Path('/work/workspace/UniXNU/scripts/unixnu/firmware.py')
+s = p.read_text()
+old_make = "        run(['make', '-C', tools / 'Source/C', f'-j{ctx.jobs}'], log_file=ctx.logs / 'basetools.log')"
+new_make = """        basetools_env = dict(os.environ)
+        sdkroot = os.environ.get('UNIXNU_MACOS_SDKROOT') or ''
+        if sdkroot:
+            basetools_env.setdefault('SDKROOT', sdkroot)
+            basetools_env['CPATH'] = sdkroot + '/usr/include' + (':' + basetools_env['CPATH'] if basetools_env.get('CPATH') else '')
+        run(['make', '-C', tools / 'Source/C', f'-j{ctx.jobs}'], log_file=ctx.logs / 'basetools.log', env=basetools_env)"""
+if old_make not in s:
+    raise SystemExit('unexpected firmware.py BaseTools make block')
+p.write_text(s.replace(old_make, new_make))
 PY
 if [ "$ROOT_STORAGE" = true ]; then
   python3 ../device/scripts/prepare-macos-install.py
