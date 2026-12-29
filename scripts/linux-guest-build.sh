@@ -22,9 +22,14 @@ export HOMEBREW_NO_ENV_HINTS=1
 export UNIXNU_IPSW_JOBS="${UNIXNU_IPSW_JOBS:-16}"
 export UNIXNU_ROOT=/work/workspace/UniXNU
 
+echo "[linux-guest-lab] guest environment:"
+uname -a || true
+sw_vers || true
+xcodebuild -version || true
+
 # iDroid runs guest commands as root. Homebrew permits root only in
 # CI/container environments; mark the guest rootfs as such.
-touch /.dockerenv
+touch /.dockerenv 2>/dev/null || echo "[linux-guest-lab] warning: cannot write /.dockerenv" >&2
 
 export PATH="/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -41,6 +46,7 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 export PATH="/opt/homebrew/opt/python@3.13/libexec/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
 
 echo "[linux-guest-lab] installing build dependencies..."
+echo "[linux-guest-lab] Homebrew: $(brew --version | head -n 1)"
 brew install \
   dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef zstd \
   openssl@3 glslang blacktop/tap/ipsw python@3.13
@@ -114,6 +120,7 @@ if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then
   echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
 fi
 
+echo "[linux-guest-lab] Python: $(python3 --version 2>&1)"
 echo "[linux-guest-lab] preparing UniXNU configuration and installation inputs..."
 cd /work/workspace/UniXNU
 ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27

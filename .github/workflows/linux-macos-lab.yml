@@ -216,8 +216,8 @@ jobs:
         with:
           timeout: "18000"
           command: |
-            . /work/workspace/.ci-build-env.sh
-            exec bash /work/workspace/device/scripts/linux-guest-build.sh
+            mkdir -p /work/workspace/artifacts
+            bash -o pipefail -c '. /work/workspace/.ci-build-env.sh && exec bash /work/workspace/device/scripts/linux-guest-build.sh' 2>&1 | tee /work/workspace/artifacts/build.log
 
       - name: cleanup iDroid workspace and secrets file
         if: always() && steps.build.outputs.cleanup != ''
@@ -247,6 +247,7 @@ jobs:
           name: build-logs-linux-${{ inputs.page_size }}
           retention-days: 1
           path: |
+            artifacts/build.log
             UniXNU/out/sheng/*/*/logs/*.log
             UniXNU/out/sheng/*/*/tree/build/native-metal/*.log
             UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
