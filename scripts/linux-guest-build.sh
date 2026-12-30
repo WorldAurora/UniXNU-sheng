@@ -288,6 +288,7 @@ cd /work/workspace/UniXNU
 # 但 ipsw.py 在 Darwin 下需要 /usr/bin/aea 解密 AEA，因此只把
 # userdata.py 的平台判断改成 Linux，让它走纯 Python udif.py。
 python3 - <<'PY'
+import os
 import re
 from pathlib import Path
 p = Path('/work/workspace/UniXNU/scripts/unixnu/userdata.py')
@@ -347,6 +348,48 @@ def pkg_repl(m):
         f'{indent}fi',
     ])
 p.write_text(pkg_pattern.sub(pkg_repl, s))
+
+# v1.0.2 的 build-boot-runtime.py 仍用 hdiutil attach -mountpoint <非 /Volumes 路径>，
+# iDroid 只允许挂载到 /Volumes。这里改用 -nomount + diskutil shim 挂载到临时挂载点，
+# 与后续 UniXNU 版本的 os_mount 实现一致。
+old_mount = """    attached = plistlib.loads(subprocess.check_output(['hdiutil', 'attach', '-readonly', '-nobrowse',
+                                                       '-mountpoint', str(mount), '-plist', str(image)]))
+    device = attached['system-entities'][0]['dev-entry']
+    try:
+        yield mount
+    finally:
+        run('hdiutil', 'detach', device)"""
+new_mount = """    attached = plistlib.loads(subprocess.check_output(['hdiutil', 'attach', '-readonly', '-nobrowse',
+                                                       '-noverify', '-nomount', '-plist', str(image)]))
+    volume = next((item.get('dev-entry') for item in attached.get('system-entities', [])
+                   if item.get('potentially-mountable') and item.get('dev-entry')), None)
+    device = attached['system-entities'][0]['dev-entry']
+    if not volume:
+        subprocess.run(['hdiutil', 'detach', device, '-force'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        raise SystemExit(f'{image}: no mountable APFS volume in OS image')
+    try:
+        subprocess.run(['diskutil', 'mount', 'readOnly', '-mountPoint', str(mount), str(volume)],
+                       check=True, stdout=subprocess.DEVNULL)
+        yield mount
+    finally:
+        subprocess.run(['diskutil', 'unmount', str(mount), 'force'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(['hdiutil', 'detach', device, '-force'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"""
+mount_paths = [
+    Path('/work/workspace/UniXNU/scripts/build-boot-runtime.py'),
+    Path('/work/workspace') / os.environ['WORK_DIR'] / 'tree/scripts/build-boot-runtime.py',
+]
+patched = 0
+for mount_path in mount_paths:
+    if mount_path.is_file():
+        mount_text = mount_path.read_text()
+        if old_mount in mount_text:
+            mount_path.write_text(mount_text.replace(old_mount, new_mount))
+            patched += 1
+if not patched:
+    raise SystemExit('unexpected build-boot-runtime.py os_mount block')
 PY
 if [ "$ROOT_STORAGE" = true ]; then
   python3 ../device/scripts/prepare-macos-install.py
