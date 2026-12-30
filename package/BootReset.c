@@ -41,6 +41,7 @@ static uint64_t psci(uint64_t fid, uint64_t a1) {
 
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 static int platform_off_available, platform_reset_available;
+static void boot_reset_clear_bootloader(void);
 static int platform_power_invoke(uint32_t fid) {
   const int64_t status = (int64_t)psci(fid, 0);
   // A completed PSCI transition never returns to this kernel.
@@ -50,6 +51,9 @@ static int platform_power_invoke(uint32_t fid) {
 static int platform_halt_restart(unsigned type) {
   IOLog("[power] platform request %u off=%d reset=%d\n", type,
         platform_off_available, platform_reset_available);
+  if (type == kPERestartCPU || type == kPEHaltCPU) {
+    boot_reset_clear_bootloader();
+  }
   return boot_power_dispatch(type, platform_off_available, platform_reset_available,
                              platform_power_invoke);
 }
@@ -68,6 +72,19 @@ void boot_reset_install_platform(void) {
 // map lock held (int-105 hung launchd that way). Mappings that are unmapped again must be unmappable ones (flags 7 = VM_WIMG_IO).
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, uint32_t flags);
 static volatile uint32_t *map(uint64_t phys, uint64_t size) {return (volatile uint32_t *)ml_io_map_unmappable((vm_offset_t)phys, (vm_size_t)size, 7);}
+
+// Persistent single-page SPMI write channel for a lock-free reboot-reason
+// clear on clean restart/shutdown. Initialized by boot_reset_probe() so the
+// uefi-watchdog=1-only path (without autoreset/mark) is covered too.
+static volatile uint32_t *saved_sdam_chn;
+static uint8_t saved_normal_cell;
+
+static void boot_reset_clear_bootloader(void) {
+  if (!saved_sdam_chn) return;
+  saved_sdam_chn[BR_WDATA0 / 4] = saved_normal_cell;
+  saved_sdam_chn[BR_CMD / 4] = br_cmd(BR_OP_EXT_WRITEL, BR_REBOOT_CELL, 0);
+  (void)br_wait(saved_sdam_chn);
+}
 
 struct reset_maps {
   struct br_arbiter a;
@@ -121,6 +138,11 @@ int boot_reset_probe(char *text, unsigned cap) {
   int open_rc = open_maps(&m, 0), read_rc = -1;
   if (!open_rc) read_rc = br_read8(m.obs, &m.a, m.f.apid, BR_REBOOT_CELL, &cell);
   const int writable = !open_rc && !read_rc && m.f.owner == m.a.ee;
+  if (writable && !saved_sdam_chn) {
+    saved_normal_cell = (uint8_t)(cell & ~BR_REBOOT_MASK);
+    saved_sdam_chn = (volatile uint32_t *)ml_io_map(
+        (vm_offset_t)(SpmiChnls + (uint64_t)BR_CHNL_APID_STRIDE * (uint64_t)m.f.apid), 0x1000);
+  }
   snprintf(text, cap, "psci v%x reset=%lld reset2_32=%lld reset2_64=%lld | spmi v%08x apids=%u open=%d find=%d apid=%d owner=%d sdam48=%02x read=%d ok=%d",
            (unsigned)ver, (long long)f_reset, (long long)f2_32, (long long)f2_64, m.a.core ? m.f.version : 0, m.a.core ? m.f.apids : 0, open_rc,
            m.find, m.find ? -1 : m.f.apid, m.find ? -1 : m.f.owner, cell, read_rc, writable);
@@ -137,6 +159,11 @@ int boot_reset_mark_bootloader(char *text, unsigned cap) {
   if (rc) {snprintf(text, cap, "mark refused: open=%d find=%d", rc, m.find); unmap_all(&m); return rc;}
   if (m.f.owner != m.a.ee) {snprintf(text, cap, "mark refused: apid %d is owned by EE %d", m.f.apid, m.f.owner); unmap_all(&m); return 5;}
   rc = br_set_bootloader(m.obs, m.chn, &m.a, m.f.apid, &before, &after);
+  if (!rc && !saved_sdam_chn) {
+    saved_normal_cell = (uint8_t)(before & ~BR_REBOOT_MASK);
+    saved_sdam_chn = (volatile uint32_t *)ml_io_map(
+        (vm_offset_t)(SpmiChnls + (uint64_t)BR_CHNL_APID_STRIDE * (uint64_t)m.f.apid), 0x1000);
+  }
   snprintf(text, cap, "mark: cell %02x -> %02x rc=%d", before, after, rc);
   unmap_all(&m);
   return rc ? 10 + rc : 0;
