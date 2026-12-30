@@ -288,6 +288,7 @@ cd /work/workspace/UniXNU
 # 但 ipsw.py 在 Darwin 下需要 /usr/bin/aea 解密 AEA，因此只把
 # userdata.py 的平台判断改成 Linux，让它走纯 Python udif.py。
 python3 - <<'PY'
+import re
 from pathlib import Path
 p = Path('/work/workspace/UniXNU/scripts/unixnu/userdata.py')
 s = p.read_text()
@@ -331,17 +332,21 @@ p.write_text(s.replace(old_make, new_make))
 
 p = Path('/work/workspace/UniXNU/package/build.sh')
 s = p.read_text()
-old_pkg_make = '  make -C "$EDK2/BaseTools/Source/C" -j1 >/dev/null'
-new_pkg_make = """  # macOS 宿主缺少系统头文件（assert.h 等），仅给 BaseTools 主机工具注入 SDK 环境；
-  # 不要影响后面的 EDK2 AArch64 UEFI 交叉编译。
-  if [ -n "${UNIXNU_MACOS_SDKROOT:-}" ]; then
-    SDKROOT="$UNIXNU_MACOS_SDKROOT" CPATH="$UNIXNU_MACOS_SDKROOT/usr/include${CPATH:+:$CPATH}" make -C "$EDK2/BaseTools/Source/C" -j1 >/dev/null
-  else
-    make -C "$EDK2/BaseTools/Source/C" -j1 >/dev/null
-  fi"""
-if old_pkg_make not in s:
+pkg_pattern = re.compile(r'^([ \t]*)make -C "\$EDK2/BaseTools/Source/C" (.*)$', re.M)
+if len(pkg_pattern.findall(s)) != 1:
     raise SystemExit('unexpected package/build.sh BaseTools make block')
-p.write_text(s.replace(old_pkg_make, new_pkg_make))
+def pkg_repl(m):
+    indent, tail = m.group(1), m.group(2)
+    return '\n'.join([
+        f'{indent}# macOS 宿主缺少系统头文件（assert.h 等），仅给 BaseTools 主机工具注入 SDK 环境；',
+        f'{indent}# 不要影响后面的 EDK2 AArch64 UEFI 交叉编译。',
+        f'{indent}if [ -n "${{UNIXNU_MACOS_SDKROOT:-}}" ]; then',
+        f'{indent}  SDKROOT="$UNIXNU_MACOS_SDKROOT" CPATH="$UNIXNU_MACOS_SDKROOT/usr/include${{CPATH:+:$CPATH}}" make -C "$EDK2/BaseTools/Source/C" {tail}',
+        f'{indent}else',
+        f'{indent}  make -C "$EDK2/BaseTools/Source/C" {tail}',
+        f'{indent}fi',
+    ])
+p.write_text(pkg_pattern.sub(pkg_repl, s))
 PY
 if [ "$ROOT_STORAGE" = true ]; then
   python3 ../device/scripts/prepare-macos-install.py
