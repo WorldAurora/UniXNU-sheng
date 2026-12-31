@@ -64,13 +64,20 @@ export HOMEBREW_NO_ENV_HINTS=1
 for sandbox_file in \
   /opt/homebrew/Library/Homebrew/sandbox.rb \
   /opt/homebrew/Library/Homebrew/sandbox/executables.rb; do
-  if [ -f "${sandbox_file}" ] && ! grep -q "iDroid-disable-homebrew-sandbox" "${sandbox_file}"; then
-    awk '
-      /def self\.inherited_sandbox\?/ { print; print "    return false # iDroid-disable-homebrew-sandbox"; next }
-      /def self\.use_for\?/ { print; print "    return false # iDroid-disable-homebrew-sandbox"; next }
-      { print }
-    ' "${sandbox_file}" > "${sandbox_file}.tmp"
-    mv "${sandbox_file}.tmp" "${sandbox_file}"
+  if [ -f "${sandbox_file}" ]; then
+    if ! grep -q "iDroid-disable-homebrew-sandbox" "${sandbox_file}"; then
+      awk '
+        /def self\.inherited_sandbox/ { print; print "    return false # iDroid-disable-homebrew-sandbox"; next }
+        /def self\.use_for/ { print; print "    return false # iDroid-disable-homebrew-sandbox"; next }
+        { print }
+      ' "${sandbox_file}" > "${sandbox_file}.tmp"
+      mv "${sandbox_file}.tmp" "${sandbox_file}"
+    fi
+    if ! grep -q "iDroid-disable-homebrew-sandbox" "${sandbox_file}"; then
+      echo "[linux-guest-lab] ERROR: failed to patch Homebrew sandbox in ${sandbox_file}" >&2
+      exit 1
+    fi
+    echo "[linux-guest-lab] patched Homebrew sandbox: ${sandbox_file}"
   fi
 done
 
